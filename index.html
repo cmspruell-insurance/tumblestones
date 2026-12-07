@@ -540,6 +540,20 @@ animation:fbTwinkle 2.8s ease-in-out infinite alternate}
 .daily-hold-slot .hold-grid .pcell.off{background:transparent;box-shadow:none;}
 .daily-hold-slot.golden-piece{box-shadow:0 0 0 2px #ffd94d,0 0 14px rgba(255,217,77,.6);}
 #dailyHoldBar .dh-note{font-size:11px;color:var(--muted);}
+/* ===== DRAFT-A-STONE (Idea 17 + I2, Daily Board only, once per board) ===== */
+#draftStoneBar{display:flex;flex-direction:column;align-items:center;gap:8px;margin:8px auto 4px;padding:12px;background:var(--panel);border:2px solid var(--accent);border-radius:16px;max-width:560px;}
+#draftStoneBar[hidden]{display:none;}
+#draftStoneBar .ds-label{font-size:12px;font-weight:800;letter-spacing:.08em;color:var(--ink);text-align:center;}
+#draftStoneChoices{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;}
+.draft-stone-choice{background:var(--board);border:2px solid var(--muted);border-radius:12px;padding:8px 12px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:4px;min-height:44px;min-width:72px;touch-action:manipulation;font-family:inherit;color:var(--ink);}
+.draft-stone-choice:hover,.draft-stone-choice:focus-visible{border-color:var(--accent);}
+.draft-stone-choice .ds-grid{display:grid;gap:2px;justify-content:center;}
+.draft-stone-choice .ds-grid .pcell{width:14px;height:14px;border-radius:3px;position:relative;}
+.draft-stone-choice .ds-grid .pcell.on{box-shadow:inset 0 -2px 0 rgba(0,0,0,.25),inset 0 1px 0 rgba(255,255,255,.3);}
+.draft-stone-choice .ds-grid .pcell.off{background:transparent;box-shadow:none;}
+.draft-stone-choice .ds-name{font-size:11px;font-weight:700;color:var(--muted);}
+#draftStoneBar .ds-note{font-size:11px;color:var(--muted);text-align:center;}
+#draftStoneSkip{background:none;border:none;color:var(--muted);font-size:12px;cursor:pointer;padding:4px 8px;font-family:inherit;text-decoration:underline;}
 #board{transition:box-shadow 1.2s ease-out;}
 #board.chain-glow-2{box-shadow:0 18px 38px rgba(0,0,0,.42),0 0 34px 6px rgba(255,170,60,.45),inset 0 1px 0 rgba(255,255,255,.10),inset 0 -12px 26px rgba(0,0,0,.30);transition:box-shadow .18s ease-out;}
 #board.chain-glow-3{box-shadow:0 18px 38px rgba(0,0,0,.42),0 0 58px 14px rgba(255,183,3,.68),0 0 110px 30px rgba(255,120,40,.35),inset 0 1px 0 rgba(255,255,255,.12),inset 0 -12px 26px rgba(0,0,0,.30);transition:box-shadow .18s ease-out;animation:chainBloom 1.2s ease-out;}
@@ -614,6 +628,12 @@ animation:fbTwinkle 2.8s ease-in-out infinite alternate}
 <div id="dailyHoldBar" hidden>
   <button type="button" class="daily-hold-slot" id="dailyHoldSlot" aria-label="Daily Hold — Daily Board only"></button>
   <span class="dh-note">Daily Board only · one hold per board</span>
+</div>
+<div id="draftStoneBar" hidden>
+  <span class="ds-label">✦ Draft-a-Stone — pick 1 of 3 stones for your queue</span>
+  <div id="draftStoneChoices" role="group" aria-label="Draft-a-Stone choices"></div>
+  <span class="ds-note">Daily Board only · once per board · optional — play on and it fades at your first placement</span>
+  <button type="button" id="draftStoneSkip">Keep today's stones as dealt</button>
 </div>
 
   <div id="upNextLabel" aria-hidden="true">⬆ Up Next — your pieces</div>
@@ -2622,6 +2642,7 @@ if (typeof document !== 'undefined' && document.getElementById && document.getEl
     var preGolden = {}; if (game.goldenCells) Object.keys(game.goldenCells).forEach(function(k){ preGolden[k] = true; });
     var res = place(game, meta, slot, r, c, rngForRun);
     if (!res.ok){ invalidFeedback(slot); say('That spot doesn’t fit — try another.'); return; }
+    draftStoneExpire();   /* Draft-a-Stone: an unpicked draft fades at the first placement */
     vibe(15); /* Wave 0.5: placement confirm */
     if (res.lines > 0) vibe(25); /* line clear */
     if (res.chains > 0) vibe([20,40,20]); /* chain x2+ */
@@ -3215,6 +3236,61 @@ if (typeof document !== 'undefined' && document.getElementById && document.getEl
   var challengeTarget = 0;
   var runLines = 0;
   function newSeed(){ return Math.floor(Math.random() * 2000000000) + 1; }
+  /* ---- DRAFT-A-STONE DAILY BOARD (Idea 17 + Innovation I2) ----
+     Once per Daily Board, at the board's start, the player may draft
+     1 of 3 stones into the queue: the chosen stone replaces the first
+     unused tray slot (the next stone to place). Pure authorship — the
+     panel is optional and non-blocking (Play and placement work exactly
+     as before; an unpicked draft fades at the first placement), the
+     options are rolled on their OWN rng stream so the seeded Daily deal
+     sequence is undisturbed until the player chooses, and no score,
+     Glow, price, save or physics code is touched. The choice is
+     recorded only under the NEW key 'tumblestones.draft.v1'. */
+  var DRAFT_STONE_KEY = 'tumblestones.draft.v1';
+  var draftStone = { options: [], chosen: -1, slot: -1, offered: false };
+  function draftStoneSerialize(piece){
+    return { cells: piece.shape.cells.map(function(c){ return [c[0], c[1]]; }), h: piece.shape.h, w: piece.shape.w, color: piece.color, bomb: !!piece.bomb, golden: !!piece.golden };
+  }
+  function draftStoneHide(){ var b = document.getElementById('draftStoneBar'); if (b) b.hidden = true; }
+  function draftStoneExpire(){ if (draftStone.chosen < 0) draftStoneHide(); }
+  function renderDraftStone(){
+    var bar = document.getElementById('draftStoneBar'), box = document.getElementById('draftStoneChoices');
+    if (!bar || !box) return;
+    box.innerHTML = '';
+    draftStone.options.forEach(function(piece, i){
+      var b = document.createElement('button');
+      b.type = 'button'; b.className = 'draft-stone-choice';
+      b.setAttribute('aria-label', 'Draft stone ' + (i + 1) + ' — put it next in your queue');
+      b.innerHTML = '<span class="ds-grid" style="grid-template-columns:repeat(' + piece.shape.w + ', 14px);">' + pieceGridHTML(piece, 14) + '</span><span class="ds-name">Stone ' + (i + 1) + '</span>';
+      b.addEventListener('click', function(){ chooseDraftStone(i); });
+      box.appendChild(b);
+    });
+    bar.hidden = false;
+  }
+  function draftStoneStart(mode){
+    draftStone.options = []; draftStone.chosen = -1; draftStone.slot = -1; draftStone.offered = false;
+    if (mode !== 'daily'){ draftStoneHide(); return; }
+    var drng = mulberry32(seedFromString(THEME.saveKey + ':draft:' + dateKeyLocal(new Date())));
+    for (var i = 0; i < 3; i++) draftStone.options.push(randomPiece(drng, meta, false, false, false));
+    draftStone.offered = true;
+    renderDraftStone();
+  }
+  function chooseDraftStone(i){
+    if (!draftStone.offered || draftStone.chosen >= 0 || !draftStone.options[i]) return false;
+    var slot = -1;
+    for (var s = 0; s < game.tray.length; s++) if (!game.tray[s].used && !game.tray[s].holdEmpty){ slot = s; break; }
+    if (slot < 0){ draftStoneHide(); return false; }
+    draftStone.chosen = i; draftStone.slot = slot;
+    game.tray[slot].piece = draftStone.options[i];
+    try { if (typeof localStorage !== 'undefined') localStorage.setItem(DRAFT_STONE_KEY, JSON.stringify({ day: dateKeyLocal(new Date()), runSeed: runSeed, chosen: i, slot: slot, piece: draftStoneSerialize(draftStone.options[i]) })); } catch(e){}
+    draftStoneHide();
+    renderTray();
+    say('✦ Drafted! That stone is next in your queue — tap it, then tap the board.');
+    return true;
+  }
+  var draftSkipBtn = document.getElementById('draftStoneSkip');
+  if (draftSkipBtn) draftSkipBtn.addEventListener('click', function(){ draftStoneHide(); say('Kept today\'s stones as dealt.'); });
+  window.__tsDraft = { state: function(){ return { offered: draftStone.offered, chosen: draftStone.chosen, slot: draftStone.slot, options: draftStone.options.map(draftStoneSerialize), tray: (typeof game !== 'undefined' && game && game.tray) ? game.tray.map(function(e){ return e.used ? null : draftStoneSerialize(e.piece); }) : [] }; }, choose: chooseDraftStone };
   function startRun(mode, seed, target){
     runMode = mode; runSeed = seed; challengeTarget = target || 0; runLines = 0;
     dailyHoldReset();   /* Item #21: every new run starts with a fresh Daily Hold */
@@ -3226,6 +3302,7 @@ if (typeof document !== 'undefined' && document.getElementById && document.getEl
     persist(); renderAll(); renderBanner(); updateLvlHud();
     if (mode === 'challenge') say('Challenge board dealt — the exact stones your friend got. Good luck!');
     else if (mode === 'daily') say('Daily board dealt — everyone gets these same stones today.');
+    draftStoneStart(mode);   /* Draft-a-Stone: offer 1-of-3 at a Daily Board's start (other modes hide it) */
   }
   function startDailyRun(){
     startRun('daily', seedFromString(THEME.saveKey + ':daily:' + dateKeyLocal(new Date())), 0);
